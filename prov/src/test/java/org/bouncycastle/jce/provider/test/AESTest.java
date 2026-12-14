@@ -4,8 +4,14 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.security.Key;
 import java.security.Security;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 
 import javax.crypto.Cipher;
 import javax.crypto.CipherInputStream;
@@ -15,7 +21,10 @@ import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+import org.bouncycastle.crypto.engines.AESEngine;
+import org.bouncycastle.crypto.engines.AESFastEngine;
 import org.bouncycastle.crypto.prng.FixedSecureRandom;
+import org.bouncycastle.jcajce.provider.symmetric.AES;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.util.encoders.Hex;
 
@@ -336,6 +345,100 @@ public class AESTest
         }
     }
 
+    private void engineTest()
+        throws Exception
+    {
+        //
+        // the provider's AES implementations must not be built on AESFastEngine, whose large
+        // static lookup tables leak key information through cache timing.
+        //
+        Object[] spis = {
+            new AES.ECB(),
+            new AES.CBC(),
+            new AES.CFB(),
+            new AES.OFB(),
+            new AES.GCM(),
+            new AES.CCM(),
+            new AES.AESCMAC(),
+            new AES.AESGMAC(),
+            new AES.Poly1305(),
+            new AES.Wrap(),
+            new AES.RFC3211Wrap(),
+            new AES.RFC5649Wrap(),
+            new AES.PBEWithAESCBC()
+        };
+
+        for (int i = 0; i != spis.length; i++)
+        {
+            List engines = new ArrayList();
+
+            findEngines(spis[i], new IdentityHashMap(), engines, 0);
+
+            String name = spis[i].getClass().getName();
+
+            if (engines.isEmpty())
+            {
+                fail("no AES engine found in " + name);
+            }
+
+            for (int j = 0; j != engines.size(); j++)
+            {
+                Object engine = engines.get(j);
+
+                if (engine instanceof AESFastEngine)
+                {
+                    fail(name + " uses AESFastEngine");
+                }
+
+                if (!(engine instanceof AESEngine))
+                {
+                    fail(name + " uses unexpected engine " + engine.getClass().getName());
+                }
+            }
+        }
+    }
+
+    private void findEngines(Object o, Map seen, List engines, int depth)
+        throws Exception
+    {
+        if (o == null || depth > 8 || seen.containsKey(o))
+        {
+            return;
+        }
+
+        seen.put(o, o);
+
+        if (o instanceof AESEngine || o instanceof AESFastEngine)
+        {
+            engines.add(o);
+            return;
+        }
+
+        for (Class c = o.getClass(); c != null && c != Object.class; c = c.getSuperclass())
+        {
+            Field[] fields = c.getDeclaredFields();
+
+            for (int i = 0; i != fields.length; i++)
+            {
+                Field f = fields[i];
+
+                if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive())
+                {
+                    continue;
+                }
+
+                f.setAccessible(true);
+
+                Object value = f.get(o);
+
+                if (value != null && value.getClass().getName().startsWith("org.bouncycastle."))
+                {
+                    findEngines(value, seen, engines, depth + 1);
+                }
+            }
+        }
+    }
+
     public void performTest()
         throws Exception
     {
@@ -411,6 +514,7 @@ public class AESTest
         ccmTest();
         gcmTest();
         ocbTest();
+        engineTest();
     }
 
     public static void main(

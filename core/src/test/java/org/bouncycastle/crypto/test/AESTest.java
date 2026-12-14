@@ -1,5 +1,6 @@
 package org.bouncycastle.crypto.test;
 
+import java.lang.reflect.Field;
 import java.security.SecureRandom;
 
 import org.bouncycastle.crypto.BlockCipher;
@@ -7,6 +8,7 @@ import org.bouncycastle.crypto.BufferedBlockCipher;
 import org.bouncycastle.crypto.CipherParameters;
 import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.engines.AESEngine;
+import org.bouncycastle.crypto.engines.AESLightEngine;
 import org.bouncycastle.crypto.modes.CBCBlockCipher;
 import org.bouncycastle.crypto.modes.CFBBlockCipher;
 import org.bouncycastle.crypto.modes.OFBBlockCipher;
@@ -388,6 +390,112 @@ public class AESTest
         }
     }
 
+    private void testSeparateEngines()
+        throws Exception
+    {
+        //
+        // the final round of AESEngine looks up a per-instance copy of the S-box (S when encrypting,
+        // Si when decrypting) - check encrypt and decrypt engines, including re-initialised ones,
+        // still agree with AESLightEngine.
+        //
+        SecureRandom rand = new SecureRandom();
+        int[] keySizes = new int[] { 16, 24, 32 };
+
+        for (int k = 0; k != keySizes.length; k++)
+        {
+            byte[] key = new byte[keySizes[k]];
+
+            rand.nextBytes(key);
+
+            KeyParameter kp = new KeyParameter(key);
+            BlockCipher enc = new AESEngine();
+            BlockCipher dec = new AESEngine();
+            BlockCipher ref = new AESLightEngine();
+
+            enc.init(true, kp);
+            dec.init(false, kp);
+            ref.init(true, kp);
+
+            checkInstanceTable(enc, "S");
+            checkInstanceTable(dec, "Si");
+
+            byte[] plain = new byte[16];
+            byte[] cipher = new byte[16];
+            byte[] expected = new byte[16];
+            byte[] recovered = new byte[16];
+
+            for (int i = 0; i != 8192; i++)
+            {
+                rand.nextBytes(plain);
+
+                enc.processBlock(plain, 0, cipher, 0);
+                ref.processBlock(plain, 0, expected, 0);
+
+                if (!areEqual(expected, cipher))
+                {
+                    fail("encryption mismatch with " + (key.length * 8) + " bit key");
+                }
+
+                dec.processBlock(cipher, 0, recovered, 0);
+
+                if (!areEqual(plain, recovered))
+                {
+                    fail("decryption mismatch with " + (key.length * 8) + " bit key");
+                }
+            }
+
+            // swap directions on the same engine instances
+            enc.init(false, kp);
+            dec.init(true, kp);
+
+            checkInstanceTable(enc, "Si");
+            checkInstanceTable(dec, "S");
+
+            for (int i = 0; i != 8192; i++)
+            {
+                rand.nextBytes(plain);
+
+                dec.processBlock(plain, 0, cipher, 0);
+                ref.processBlock(plain, 0, expected, 0);
+
+                if (!areEqual(expected, cipher))
+                {
+                    fail("re-initialised encryption mismatch with " + (key.length * 8) + " bit key");
+                }
+
+                enc.processBlock(cipher, 0, recovered, 0);
+
+                if (!areEqual(plain, recovered))
+                {
+                    fail("re-initialised decryption mismatch with " + (key.length * 8) + " bit key");
+                }
+            }
+        }
+    }
+
+    private void checkInstanceTable(BlockCipher engine, String staticName)
+        throws Exception
+    {
+        Field staticField = AESEngine.class.getDeclaredField(staticName);
+        Field instanceField = AESEngine.class.getDeclaredField("s");
+
+        staticField.setAccessible(true);
+        instanceField.setAccessible(true);
+
+        byte[] shared = (byte[])staticField.get(null);
+        byte[] local = (byte[])instanceField.get(engine);
+
+        if (local == null || local == shared)
+        {
+            fail("AESEngine final round uses the shared static " + staticName + " table");
+        }
+
+        if (!areEqual(shared, local))
+        {
+            fail("AESEngine instance table does not match " + staticName);
+        }
+    }
+
     public void performTest()
         throws Exception
     {
@@ -432,6 +540,8 @@ public class AESTest
         testNullCFB();
 
         skipTest();
+
+        testSeparateEngines();
     }
 
     public static void main(
